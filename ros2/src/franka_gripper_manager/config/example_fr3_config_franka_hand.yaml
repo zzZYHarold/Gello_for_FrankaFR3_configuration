@@ -1,0 +1,3 @@
+robot1:
+  namespace: ""
+  grasp_force: 30.0  # N
