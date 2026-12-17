@@ -1,3 +1,4 @@
+import select
 import time
 from glob import glob
 from pathlib import Path
@@ -181,6 +182,27 @@ class FakeDynamixelDriver(DynamixelDriverProtocol):
         pass
 
 
+class _GelloPortHandler(PortHandler):
+    """Wait for serial data without spinning in the SDK's packet receive loop."""
+
+    def readPort(self, length):
+        """Use the SDK's remaining packet budget, shared by all sync-read replies."""
+        data = super().readPort(length)
+        if data or length <= 0:
+            return data
+
+        # The SDK uses non-blocking pySerial reads and checks for timeout itself.
+        # Sleep only on an empty read; never extend the deadline for partial packets.
+        remaining_ms = self.packet_timeout - self.getTimeSinceStart()
+        if remaining_ms <= 0:
+            return data
+        try:
+            ready, _, _ = select.select([self.ser], [], [], remaining_ms / 1000)
+        except OSError as exc:
+            raise SerialException(f"Serial wait failed: {exc}") from exc
+        return super().readPort(length) if ready else data
+
+
 class DynamixelDriver(DynamixelDriverProtocol):
     def __init__(
         self,
@@ -227,7 +249,7 @@ class DynamixelDriver(DynamixelDriverProtocol):
         self._pulses_per_revolution = self._motor_config["pulses_per_revolution"]
 
         # Initialize the port handler, packet handler, and group sync read/write
-        self._portHandler = PortHandler(self._port)
+        self._portHandler = _GelloPortHandler(self._port)
         self._packetHandler = PacketHandler(2.0)
 
         # Create group sync read/write handlers for each control table entry
